@@ -1,0 +1,199 @@
+name: delivery-pipeline
+
+# test -> train + quality gate -> build/scan/push -> dev -> [approval] staging -> [approval] production
+# Approval gates are GitHub Environments with required reviewers; deployctl
+# enforces promotion order, digest pinning, auto-rollback and audit logging.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # OIDC federation to Azure - no stored cloud credentials
+
+concurrency:
+  # Never run two rollouts at once; queue instead of cancelling a deploy mid-flight.
+  group: delivery-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHON_VERSION: "3.11"
+  IMAGE_NAME: iris-classifier
+  DEPLOYCTL_BACKEND: azure
+  DEPLOYCTL_STORE: azblob://${{ vars.STATE_STORAGE_ACCOUNT }}/deployctl
+  AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+  APP_NAME_PREFIX: ${{ vars.APP_NAME_PREFIX }}
+
+jobs:
+  test:
+    name: Test, train & quality gate
+    runs-on: ubuntu-latest
+    outputs:
+      model_version: ${{ steps.meta.outputs.model_version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Lint
+        run: ruff check .
+      - name: Unit tests
+        run: pytest -q
+      - name: Train model
+        run: python -m model.train --out artifacts
+      - name: Quality gate
+        run: python -m model.evaluate --artifacts artifacts --min-accuracy 0.90 --min-f1 0.90
+      - id: meta
+        run: echo "model_version=$(python -c 'import json; print(json.load(open("artifacts/metadata.json"))["version"])')" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: model-artifacts
+          path: artifacts/
+          retention-days: 30
+
+  build:
+    name: Containerize, scan & publish
+    needs: test
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: model-artifacts
+          path: artifacts/
+      - uses: docker/setup-buildx-action@v3
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: ${{ env.IMAGE_NAME }}:ci
+          build-args: APP_VERSION=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Container smoke test
+        run: |
+          docker run -d --name smoke -p 8000:8000 ${{ env.IMAGE_NAME }}:ci
+          python -m deployctl smoke --url http://localhost:8000 \
+            --expect-model-version "${{ needs.test.outputs.model_version }}"
+        env:
+          DEPLOYCTL_SMOKE_DELAY: "2"
+      - name: Show container logs on failure
+        if: failure()
+        run: docker logs smoke || true
+      - name: Vulnerability scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.IMAGE_NAME }}:ci
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Azure login
+        if: github.event_name != 'pull_request'
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Push to ACR (digest-pinned)
+        id: push
+        if: github.event_name != 'pull_request'
+        run: |
+          az acr login --name "${{ vars.ACR_NAME }}"
+          repo="${{ vars.ACR_NAME }}.azurecr.io/${{ env.IMAGE_NAME }}"
+          tag="${GITHUB_SHA::12}-${{ needs.test.outputs.model_version }}"
+          docker tag "${{ env.IMAGE_NAME }}:ci" "$repo:$tag"
+          docker push "$repo:$tag"
+          digest="$(docker inspect --format='{{index .RepoDigests 0}}' "$repo:$tag")"
+          echo "image=$digest" >> "$GITHUB_OUTPUT"
+          echo "Published \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-dev:
+    name: Deploy to dev
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    environment: dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - run: python -m deployctl deploy --image "${{ needs.build.outputs.image }}" --model-version "${{ needs.test.outputs.model_version }}"
+
+  promote-staging:
+    name: Promote to staging
+    needs: [build, deploy-dev]
+    runs-on: ubuntu-latest
+    environment: staging # required reviewers configured on the environment
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - run: |
+          python -m deployctl promote --from dev --to staging \
+            --expect-image "${{ needs.build.outputs.image }}" \
+            --approval-ref "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+  promote-production:
+    name: Promote to production
+    needs: [build, promote-staging]
+    runs-on: ubuntu-latest
+    environment: production # required reviewers + wait timer configured on the environment
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - run: |
+          python -m deployctl promote --from staging --to production \
+            --expect-image "${{ needs.build.outputs.image }}" \
+            --approval-ref "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+  audit:
+    name: Verify & archive audit log
+    if: always() && needs.deploy-dev.result != 'skipped'
+    needs: [deploy-dev, promote-staging, promote-production]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - run: python -m deployctl audit verify
+      - run: |
+          python -m deployctl status
+          python -m deployctl audit export > audit.jsonl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: audit-log-${{ github.run_id }}
+          path: audit.jsonl
+          retention-days: 400
