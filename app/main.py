@@ -115,7 +115,7 @@ def create_app(model_dir: Optional[str] = None) -> FastAPI:
         best = int(probs.argmax())
         return PredictResponse(
             prediction=classes[best],
-            probabilities={c: round(float(p), 4) for c, p in zip(classes, probs)},
+            probabilities={c: round(float(p), 4) for c, p in zip(classes, probs, strict=False)},
             model_version=bundle.metadata["version"],
         )
 

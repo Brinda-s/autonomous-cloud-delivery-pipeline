@@ -53,7 +53,7 @@ flowchart LR
 
 ## Run it locally (no Azure needed)
 
-Requires Python 3.9+ and Docker.
+Requires Python 3.11+ (`brew install python@3.11`) and Docker.
 
 ```bash
 make install

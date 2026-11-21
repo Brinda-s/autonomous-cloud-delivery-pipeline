@@ -10,7 +10,7 @@ import getpass
 import hashlib
 import json
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import List
 
 from deployctl.store import Store
@@ -56,7 +56,7 @@ class AuditLog:
         entries = self.entries()
         record = {
             "seq": len(entries),
-            "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
             "event": event,
             "context": run_context(),
             "details": details,

@@ -1,10 +1,11 @@
+PYTHON ?= python3.11
 PY ?= .venv/bin/python
 IMAGE ?= iris-classifier
 
 .PHONY: install lint test train gate build run demo clean
 
 install:
-	python3 -m venv .venv
+	$(PYTHON) -m venv .venv
 	$(PY) -m pip install -q -r requirements.txt -r requirements-dev.txt
 
 lint:

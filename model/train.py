@@ -11,7 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import joblib
@@ -62,7 +62,7 @@ def train(out_dir: Path, seed: int = 42) -> dict:
         "features": list(dataset.feature_names),
         "classes": [str(c) for c in dataset.target_names],
         "seed": seed,
-        "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "trained_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
     (out_dir / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
     return metadata

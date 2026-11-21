@@ -11,11 +11,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     MODEL_DIR=/app/artifacts \
     APP_VERSION=${APP_VERSION}
 
-RUN useradd --create-home --uid 10001 app
+# Pull in OS security fixes released since the base image was published.
+RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --uid 10001 app
 WORKDIR /app
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# Packaging tools aren't needed at runtime; removing them drops their CVEs from the image.
+RUN pip install --no-cache-dir -r requirements.txt \
+    && pip uninstall -y setuptools wheel
 
 COPY app/ app/
 COPY ${MODEL_ARTIFACTS}/ artifacts/
