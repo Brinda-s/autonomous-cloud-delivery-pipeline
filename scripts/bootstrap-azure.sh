@@ -17,7 +17,7 @@ az group create -n "$RESOURCE_GROUP" -l "$LOCATION" -o none
 echo "==> GitHub OIDC identity (no long-lived secrets)"
 APP_ID="$(az ad app create --display-name "${PREFIX}-github-deployer" --query appId -o tsv)"
 SP_ID="$(az ad sp create --id "$APP_ID" --query id -o tsv 2>/dev/null || az ad sp show --id "$APP_ID" --query id -o tsv)"
-for subject in "ref:refs/heads/main" "environment:dev" "environment:staging" "environment:production"; do
+for subject in "ref:refs/heads/main" "environment:dev" "environment:staging" "environment:production" "environment:production-breakglass"; do
   name="gh-$(echo "$subject" | tr ':/' '--')"
   az ad app federated-credential create --id "$APP_ID" --parameters "{
     \"name\": \"$name\",
@@ -32,6 +32,7 @@ az deployment group create -g "$RESOURCE_GROUP" -f infra/main.bicep \
   -p prefix="$PREFIX" deployApps=false deployerPrincipalId="$SP_ID" -o none
 ACR_NAME="$(az deployment group show -g "$RESOURCE_GROUP" -n main --query properties.outputs.acrName.value -o tsv)"
 STATE_ACCOUNT="$(az deployment group show -g "$RESOURCE_GROUP" -n main --query properties.outputs.stateStorageAccount.value -o tsv)"
+AUDIT_KEYVAULT="$(az deployment group show -g "$RESOURCE_GROUP" -n main --query properties.outputs.auditKeyVault.value -o tsv)"
 
 echo "==> Bootstrap image"
 python -m model.train --out artifacts
@@ -55,7 +56,12 @@ Done. Configure the GitHub repo:
              ACR_NAME=$ACR_NAME
              STATE_STORAGE_ACCOUNT=$STATE_ACCOUNT
              APP_NAME_PREFIX=$PREFIX
-  Environments: dev, staging (required reviewers), production (required reviewers + wait timer)
+             AUDIT_KEYVAULT=$AUDIT_KEYVAULT
+  Environments: dev, staging (required reviewers), production (required reviewers + wait timer),
+                production-breakglass (a small on-call reviewer group, no wait timer)
+
+  Publish the audit signing key fingerprint (auditors pin it when verifying bundles):
+    DEPLOYCTL_SIGNER=azkv://$AUDIT_KEYVAULT/audit-signing python -m deployctl audit fingerprint
 
 EOF
 
@@ -69,9 +75,10 @@ if command -v gh >/dev/null; then
     gh variable set ACR_NAME -R "$GITHUB_REPO" -b "$ACR_NAME"
     gh variable set STATE_STORAGE_ACCOUNT -R "$GITHUB_REPO" -b "$STATE_ACCOUNT"
     gh variable set APP_NAME_PREFIX -R "$GITHUB_REPO" -b "$PREFIX"
-    for env in dev staging production; do
+    gh variable set AUDIT_KEYVAULT -R "$GITHUB_REPO" -b "$AUDIT_KEYVAULT"
+    for env in dev staging production production-breakglass; do
       gh api -X PUT "repos/${GITHUB_REPO}/environments/${env}" >/dev/null
     done
-    echo "Environments created - add required reviewers to staging/production in repo Settings > Environments."
+    echo "Environments created - add required reviewers to staging, production and production-breakglass in repo Settings > Environments."
   fi
 fi

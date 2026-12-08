@@ -30,5 +30,5 @@ demo:
 	PY=$(PY) ./scripts/demo-local.sh
 
 clean:
-	rm -rf artifacts artifacts-* .deploy-state .pytest_cache
+	rm -rf artifacts artifacts-* .deploy-state .deploy-keys audit-bundle-*.zip .pytest_cache
 	-docker rm -f acdp-dev acdp-staging acdp-production 2>/dev/null

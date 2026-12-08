@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import List, Optional
 
 from deployctl.store import Store
@@ -21,18 +21,22 @@ def new_release_id() -> str:
 
 
 def utcnow() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 @dataclass
 class Release:
     image: str
     model_version: str
-    source: str  # "build", "promotion:<env>", "rollback"
+    source: str  # "build", "promotion:<env>", "rollback", "breakglass:<incident>"
     status: str = HEALTHY
     approval_ref: Optional[str] = None
     deployed_at: str = field(default_factory=utcnow)
     id: str = field(default_factory=new_release_id)
+    # False for a break-glass hotfix that skipped staging; cleared when the
+    # same image is promoted through the normal path ("reconciled").
+    reviewed: bool = True
+    incident: Optional[str] = None
 
 
 class ReleaseRegistry:

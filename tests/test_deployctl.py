@@ -1,57 +1,13 @@
 import json
 
 import pytest
+from conftest import BROKEN, GOOD_V1, GOOD_V2, events
 
 from deployctl.audit import AuditLog
-from deployctl.backends import Backend
 from deployctl.cli import main as cli_main
-from deployctl.pipeline import DeliveryPipeline, DeploymentFailed
+from deployctl.pipeline import DeploymentFailed
 from deployctl.policy import PolicyViolation
 from deployctl.registry import ROLLED_BACK
-from deployctl.store import LocalStore
-
-GOOD_V1 = "acr.io/model@sha256:" + "1" * 64
-GOOD_V2 = "acr.io/model@sha256:" + "2" * 64
-BROKEN = "acr.io/model@sha256:" + "b" * 64
-
-
-class FakeBackend(Backend):
-    """Pretends to deploy; images containing 'bbbb' fail their smoke test."""
-
-    name = "fake"
-    require_digest = True
-
-    def __init__(self):
-        self.live = {}
-
-    def deploy(self, env, image):
-        self.live[env] = image
-        return f"fake://{env}/{image}"
-
-
-def fake_smoke(endpoint, expected_model_version):
-    if "bbbb" in endpoint:
-        raise RuntimeError("readiness probe returned 503")
-
-
-@pytest.fixture
-def store(tmp_path):
-    return LocalStore(tmp_path / "state")
-
-
-@pytest.fixture
-def backend():
-    return FakeBackend()
-
-
-@pytest.fixture
-def pipeline(backend, store):
-    return DeliveryPipeline(backend, store, smoke=fake_smoke)
-
-
-def events(store):
-    return [e["event"] for e in AuditLog(store).entries()]
-
 
 # ---- promotion & approval gates --------------------------------------------
 

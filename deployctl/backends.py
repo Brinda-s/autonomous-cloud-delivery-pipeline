@@ -1,4 +1,9 @@
-"""Deployment targets. Each ``deploy`` returns the base URL to smoke-test (or None)."""
+"""Deployment targets.
+
+``deploy`` returns the base URL to smoke-test (or None). ``current_image``
+reports what is *actually* running, for drift detection; it returns None when
+nothing is running.
+"""
 
 from __future__ import annotations
 
@@ -21,8 +26,12 @@ def _run(cmd: list, check: bool = True) -> str:
 class Backend:
     name = "base"
     require_digest = True
+    supports_drift = True
 
     def deploy(self, env: str, image: str) -> Optional[str]:
+        raise NotImplementedError
+
+    def current_image(self, env: str) -> Optional[str]:
         raise NotImplementedError
 
 
@@ -31,8 +40,12 @@ class NoopBackend(Backend):
 
     name = "noop"
     require_digest = False
+    supports_drift = False
 
     def deploy(self, env: str, image: str) -> Optional[str]:
+        return None
+
+    def current_image(self, env: str) -> Optional[str]:
         return None
 
 
@@ -54,6 +67,10 @@ class DockerBackend(Backend):
         ])
         return f"http://localhost:{self.PORTS[env]}"
 
+    def current_image(self, env: str) -> Optional[str]:
+        out = _run(["docker", "inspect", "-f", "{{.Config.Image}}", f"acdp-{env}"], check=False)
+        return out or None
+
 
 class AzureContainerAppsBackend(Backend):
     """One Container App per environment, named ``<prefix>-<env>``."""
@@ -65,16 +82,22 @@ class AzureContainerAppsBackend(Backend):
         self.resource_group = resource_group
         self.app_prefix = app_prefix
 
+    def _common(self, env: str) -> list:
+        return ["--name", f"{self.app_prefix}-{env}", "--resource-group", self.resource_group, "--only-show-errors"]
+
     def deploy(self, env: str, image: str) -> Optional[str]:
-        app = f"{self.app_prefix}-{env}"
-        common = ["--name", app, "--resource-group", self.resource_group, "--only-show-errors"]
-        _run(["az", "containerapp", "update", *common, "--image", image,
+        _run(["az", "containerapp", "update", *self._common(env), "--image", image,
               "--set-env-vars", f"DEPLOY_ENV={env}", "-o", "none"])
-        fqdn = _run(["az", "containerapp", "show", *common,
+        fqdn = _run(["az", "containerapp", "show", *self._common(env),
                      "--query", "properties.configuration.ingress.fqdn", "-o", "tsv"])
         if not fqdn:
-            raise BackendError(f"{app} has no ingress FQDN")
+            raise BackendError(f"{self.app_prefix}-{env} has no ingress FQDN")
         return f"https://{fqdn}"
+
+    def current_image(self, env: str) -> Optional[str]:
+        out = _run(["az", "containerapp", "show", *self._common(env),
+                    "--query", "properties.template.containers[0].image", "-o", "tsv"])
+        return out or None
 
 
 def backend_from_name(name: str) -> Backend:

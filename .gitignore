@@ -5,3 +5,5 @@ __pycache__/
 artifacts/
 artifacts-*/
 .deploy-state/
+.deploy-keys/
+audit-bundle*.zip

@@ -30,6 +30,7 @@ env:
   DEPLOYCTL_STORE: azblob://${{ vars.STATE_STORAGE_ACCOUNT }}/deployctl
   AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
   APP_NAME_PREFIX: ${{ vars.APP_NAME_PREFIX }}
+  DEPLOYCTL_SIGNER: azkv://${{ vars.AUDIT_KEYVAULT }}/audit-signing
 
 jobs:
   rollback:
@@ -51,4 +52,8 @@ jobs:
           TARGET_ENV: ${{ inputs.environment }}
           REASON: ${{ inputs.reason }}
         run: python -m deployctl rollback --env "$TARGET_ENV" --reason "$REASON (by $GITHUB_ACTOR)"
-      - run: python -m deployctl audit verify
+      - name: Sign and verify the audit log
+        if: always()
+        run: |
+          python -m deployctl audit checkpoint
+          python -m deployctl audit verify

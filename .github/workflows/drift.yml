@@ -1,0 +1,47 @@
+name: drift check
+
+# Hourly: compare the image each Container App actually runs with what the
+# release registry says was deployed. Anything changed outside the pipeline
+# (portal edit, `az containerapp update`, a deleted app) is written to the audit
+# log and fails this run, so GitHub notifies the repo watchers.
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: delivery-refs/heads/main
+  cancel-in-progress: false
+
+env:
+  DEPLOYCTL_BACKEND: azure
+  DEPLOYCTL_STORE: azblob://${{ vars.STATE_STORAGE_ACCOUNT }}/deployctl
+  DEPLOYCTL_SIGNER: azkv://${{ vars.AUDIT_KEYVAULT }}/audit-signing
+  AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+  APP_NAME_PREFIX: ${{ vars.APP_NAME_PREFIX }}
+
+jobs:
+  drift:
+    if: vars.ACR_NAME != ''
+    runs-on: ubuntu-latest
+    environment: dev # read-only use; the OIDC identity for this environment can read all apps
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Detect drift
+        run: python -m deployctl drift
+      - name: Sign any new audit records
+        if: always()
+        run: python -m deployctl audit checkpoint

@@ -26,8 +26,26 @@ env:
   DEPLOYCTL_STORE: azblob://${{ vars.STATE_STORAGE_ACCOUNT }}/deployctl
   AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
   APP_NAME_PREFIX: ${{ vars.APP_NAME_PREFIX }}
+  # Audit checkpoints are signed in Key Vault; the private key never leaves the vault.
+  DEPLOYCTL_SIGNER: azkv://${{ vars.AUDIT_KEYVAULT }}/audit-signing
 
 jobs:
+  deployctl-compat:
+    # deployctl and the audit verifier are stdlib-only and must keep running on old
+    # Pythons, because auditors verify bundles on whatever machine they have.
+    name: deployctl on Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.9", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install pytest==8.3.4
+      - run: pytest -q tests/test_deployctl.py tests/test_breakglass.py tests/test_drift.py tests/test_attestation.py
+
   test:
     name: Test, train & quality gate
     runs-on: ubuntu-latest
@@ -58,7 +76,7 @@ jobs:
 
   build:
     name: Containerize, scan & publish
-    needs: test
+    needs: [test, deployctl-compat]
     runs-on: ubuntu-latest
     outputs:
       image: ${{ steps.push.outputs.image }}
@@ -177,7 +195,7 @@ jobs:
             --approval-ref "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
   audit:
-    name: Verify & archive audit log
+    name: Sign, verify & export audit log
     if: always() && needs.deploy-dev.result != 'skipped'
     needs: [deploy-dev, promote-staging, promote-production]
     runs-on: ubuntu-latest
@@ -191,12 +209,19 @@ jobs:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-      - run: python -m deployctl audit verify
-      - run: |
+      - name: Sign a checkpoint of the chain head
+        run: python -m deployctl audit checkpoint
+      - name: Verify hash chain and signatures
+        run: python -m deployctl audit verify
+      - name: Export offline-verifiable bundle
+        run: |
           python -m deployctl status
-          python -m deployctl audit export > audit.jsonl
+          python -m deployctl audit bundle --out "audit-bundle-${{ github.run_id }}.zip"
+          echo "Signing key: \`$(python -m deployctl audit fingerprint)\`" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: audit-log-${{ github.run_id }}
-          path: audit.jsonl
+          name: audit-bundle-${{ github.run_id }}
+          path: audit-bundle-*.zip
           retention-days: 400
+      - name: Check for drift (fails the run if anything changed outside the pipeline)
+        run: python -m deployctl drift

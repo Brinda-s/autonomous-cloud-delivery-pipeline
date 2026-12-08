@@ -1,0 +1,89 @@
+name: break-glass hotfix
+
+# Emergency path for an active incident: ships an already-built image straight to
+# production, skipping staging. It does NOT skip anything else:
+#   * runs under the `production-breakglass` environment (its own small set of
+#     required reviewers, so on-call can approve in minutes)
+#   * needs an incident id and a reason; image must be pinned by digest
+#   * smoke-tested, auto-rolled-back on failure, written to the same audit log
+#   * the release stays "unreviewed" and blocks normal promotions until the same
+#     image has gone through staging; a tracking issue is opened for that
+
+on:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: Image to ship, pinned by digest (registry/name@sha256:...)
+        type: string
+        required: true
+      model_version:
+        description: Model version the image serves (from metadata.json)
+        type: string
+        required: true
+      incident:
+        description: Incident id, e.g. INC-1042
+        type: string
+        required: true
+      reason:
+        description: What is broken and why this can't wait for staging
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+  issues: write
+
+concurrency:
+  group: delivery-refs/heads/main
+  cancel-in-progress: false
+
+env:
+  DEPLOYCTL_BACKEND: azure
+  DEPLOYCTL_STORE: azblob://${{ vars.STATE_STORAGE_ACCOUNT }}/deployctl
+  DEPLOYCTL_SIGNER: azkv://${{ vars.AUDIT_KEYVAULT }}/audit-signing
+  AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+  APP_NAME_PREFIX: ${{ vars.APP_NAME_PREFIX }}
+
+jobs:
+  hotfix:
+    runs-on: ubuntu-latest
+    environment: production-breakglass
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Ship hotfix to production
+        # Inputs only ever reach the shell through env vars (no script injection).
+        env:
+          IMAGE: ${{ inputs.image }}
+          MODEL_VERSION: ${{ inputs.model_version }}
+          INCIDENT: ${{ inputs.incident }}
+          REASON: ${{ inputs.reason }}
+          APPROVAL_REF: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python -m deployctl hotfix --image "$IMAGE" --model-version "$MODEL_VERSION" \
+            --incident "$INCIDENT" --reason "$REASON (by $GITHUB_ACTOR)" --approval-ref "$APPROVAL_REF"
+      - name: Sign and verify the audit log
+        if: always()
+        run: |
+          python -m deployctl audit checkpoint
+          python -m deployctl audit verify
+      - name: Open reconciliation issue
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ inputs.image }}
+          INCIDENT: ${{ inputs.incident }}
+          REASON: ${{ inputs.reason }}
+        run: |
+          gh issue create --repo "$GITHUB_REPOSITORY" \
+            --title "Reconcile break-glass hotfix $INCIDENT" \
+            --body "$(printf 'Production is running an **unreviewed** break-glass hotfix.\n\n- Incident: %s\n- Image: `%s`\n- Reason: %s\n- Shipped by: @%s in %s/%s/actions/runs/%s\n\nNormal promotions to production are blocked until this image is deployed to dev and promoted through staging.' \
+              "$INCIDENT" "$IMAGE" "$REASON" "$GITHUB_ACTOR" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")"
