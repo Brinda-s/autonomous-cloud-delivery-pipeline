@@ -35,15 +35,14 @@ jobs:
     # Pythons, because auditors verify bundles on whatever machine they have.
     name: deployctl on Python ${{ matrix.python }}
     runs-on: ubuntu-latest
+    # Official Python images: hosted runners no longer ship end-of-life versions like 3.9.
+    container: python:${{ matrix.python }}-slim
     strategy:
       matrix:
         python: ["3.9", "3.13"]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
-      - run: pip install pytest==8.3.4
+      - run: pip install --root-user-action=ignore pytest==8.3.4
       - run: pytest -q tests/test_deployctl.py tests/test_breakglass.py tests/test_drift.py tests/test_attestation.py
 
   test:

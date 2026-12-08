@@ -45,6 +45,13 @@ def events(store):
     return [e["event"] for e in AuditLog(store).entries()]
 
 
+@pytest.fixture(autouse=True)
+def isolated_from_ci_config(monkeypatch):
+    """CI sets DEPLOYCTL_* for real deployments; tests must never pick those up."""
+    for var in ("DEPLOYCTL_BACKEND", "DEPLOYCTL_STORE", "DEPLOYCTL_SIGNER"):
+        monkeypatch.delenv(var, raising=False)
+
+
 @pytest.fixture
 def store(tmp_path):
     return LocalStore(tmp_path / "state")
